@@ -3071,6 +3071,29 @@ def github_webhook():
 # Milestone 3 - Module 3: Project Analytics Engine
 # ===========================================================================
 
+def _resolve_analytics_scope(cur, user, project_id):
+    """Validates optional project_id scope and returns (scope_filter, params, error_response)."""
+    if project_id:
+        cur.execute("SELECT project_id, project_manager_id FROM projects WHERE project_id = %s", (project_id,))
+        proj = cur.fetchone()
+        if not proj:
+            return None, None, (jsonify({
+                "success": False,
+                "error": "Not Found",
+                "message": f"Project '{project_id}' not found."
+            }), 404)
+        if user["role"] == "PROJECT_MANAGER" and proj["project_manager_id"] != user["user_id"]:
+            return None, None, (jsonify({
+                "success": False,
+                "error": "Forbidden",
+                "message": f"Project Manager is not authorized to access analytics for unmanaged project '{project_id}'."
+            }), 403)
+        return "WHERE i.project_id = %s", [project_id], None
+    if user["role"] == "PROJECT_MANAGER":
+        return "WHERE i.project_id IN (SELECT project_id FROM projects WHERE project_manager_id = %s)", [user["user_id"]], None
+    return "", [], None
+
+
 @app.route("/api/analytics/overview", methods=["GET"])
 @api_login_required
 def api_analytics_overview(user):
@@ -3078,29 +3101,9 @@ def api_analytics_overview(user):
     project_id = request.args.get("project_id")
     conn = get_db()
     with conn.cursor() as cur:
-        if project_id:
-            cur.execute("SELECT project_id, project_name, project_manager_id FROM projects WHERE project_id = %s", (project_id,))
-            proj = cur.fetchone()
-            if not proj:
-                return jsonify({
-                    "success": False,
-                    "error": "Not Found",
-                    "message": f"Project '{project_id}' not found."
-                }), 404
-            if user["role"] == "PROJECT_MANAGER" and proj["project_manager_id"] != user["user_id"]:
-                return jsonify({
-                    "success": False,
-                    "error": "Forbidden",
-                    "message": f"Project Manager is not authorized to access analytics for unmanaged project '{project_id}'."
-                }), 403
-            scope_filter = "WHERE i.project_id = %s"
-            params = [project_id]
-        elif user["role"] == "PROJECT_MANAGER":
-            scope_filter = "WHERE i.project_id IN (SELECT project_id FROM projects WHERE project_manager_id = %s)"
-            params = [user["user_id"]]
-        else:
-            scope_filter = ""
-            params = []
+        scope_filter, params, err_resp = _resolve_analytics_scope(cur, user, project_id)
+        if err_resp:
+            return err_resp
 
         cur.execute(f"""
             SELECT 
@@ -3422,29 +3425,9 @@ def api_analytics_trends(user):
     project_id = request.args.get("project_id")
     conn = get_db()
     with conn.cursor() as cur:
-        if project_id:
-            cur.execute("SELECT project_id, project_manager_id FROM projects WHERE project_id = %s", (project_id,))
-            proj = cur.fetchone()
-            if not proj:
-                return jsonify({
-                    "success": False,
-                    "error": "Not Found",
-                    "message": f"Project '{project_id}' not found."
-                }), 404
-            if user["role"] == "PROJECT_MANAGER" and proj["project_manager_id"] != user["user_id"]:
-                return jsonify({
-                    "success": False,
-                    "error": "Forbidden",
-                    "message": f"Project Manager is not authorized to access analytics for unmanaged project '{project_id}'."
-                }), 403
-            scope_filter = "WHERE i.project_id = %s"
-            params = [project_id]
-        elif user["role"] == "PROJECT_MANAGER":
-            scope_filter = "WHERE i.project_id IN (SELECT project_id FROM projects WHERE project_manager_id = %s)"
-            params = [user["user_id"]]
-        else:
-            scope_filter = ""
-            params = []
+        scope_filter, params, err_resp = _resolve_analytics_scope(cur, user, project_id)
+        if err_resp:
+            return err_resp
 
         cur.execute(f"""
             SELECT TO_CHAR(DATE_TRUNC('month', created_date), 'YYYY-MM') AS month, COUNT(*) AS reported_count
@@ -3500,29 +3483,9 @@ def api_analytics_modules(user):
     project_id = request.args.get("project_id")
     conn = get_db()
     with conn.cursor() as cur:
-        if project_id:
-            cur.execute("SELECT project_id, project_manager_id FROM projects WHERE project_id = %s", (project_id,))
-            proj = cur.fetchone()
-            if not proj:
-                return jsonify({
-                    "success": False,
-                    "error": "Not Found",
-                    "message": f"Project '{project_id}' not found."
-                }), 404
-            if user["role"] == "PROJECT_MANAGER" and proj["project_manager_id"] != user["user_id"]:
-                return jsonify({
-                    "success": False,
-                    "error": "Forbidden",
-                    "message": f"Project Manager is not authorized to access analytics for unmanaged project '{project_id}'."
-                }), 403
-            scope_filter = "WHERE i.project_id = %s"
-            params = [project_id]
-        elif user["role"] == "PROJECT_MANAGER":
-            scope_filter = "WHERE i.project_id IN (SELECT project_id FROM projects WHERE project_manager_id = %s)"
-            params = [user["user_id"]]
-        else:
-            scope_filter = ""
-            params = []
+        scope_filter, params, err_resp = _resolve_analytics_scope(cur, user, project_id)
+        if err_resp:
+            return err_resp
 
         cur.execute(f"""
             SELECT 

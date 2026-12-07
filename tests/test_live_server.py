@@ -1,14 +1,65 @@
 import http.cookiejar
+import os
 import re
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+
+# Ensure app can be imported for read-only baseline queries
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+from app import app, get_db
+
+
+def get_text_by_id(html, elem_id):
+    """Extract text inside an HTML element with the given id."""
+    m = re.search(r'id=["\']' + re.escape(elem_id) + r'["\'][^>]*>(.*?)</', html, re.DOTALL)
+    if not m:
+        return ""
+    clean = re.sub(r'<[^>]+>', ' ', m.group(1))
+    return ' '.join(clean.split())
+
+
+def fetch_read_only_baselines():
+    """Queries read-only issue totals, pending counts, and resolution percentages."""
+    with app.app_context():
+        conn = get_db()
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT
+                    COUNT(*) AS total_issues,
+                    COUNT(*) FILTER (WHERE status NOT IN ('Resolved', 'Closed')) AS pending_issues,
+                    COUNT(*) FILTER (WHERE status IN ('Resolved', 'Closed')) AS resolved_closed
+                FROM issues;
+            """)
+            all_row = cur.fetchone()
+            cur.execute("""
+                SELECT
+                    COUNT(*) AS total_issues,
+                    COUNT(*) FILTER (WHERE status NOT IN ('Resolved', 'Closed')) AS pending_issues,
+                    COUNT(*) FILTER (WHERE status IN ('Resolved', 'Closed')) AS resolved_closed
+                FROM issues
+                WHERE project_id = 'PRJ-001';
+            """)
+            prj1_row = cur.fetchone()
+
+    all_total = all_row["total_issues"] or 0
+    all_pending = all_row["pending_issues"] or 0
+    all_res_pct = round(((all_row["resolved_closed"] or 0) * 100.0) / all_total, 2) if all_total else 0.0
+
+    p1_total = prj1_row["total_issues"] or 0
+    p1_pending = prj1_row["pending_issues"] or 0
+    p1_res_pct = round(((prj1_row["resolved_closed"] or 0) * 100.0) / p1_total, 2) if p1_total else 0.0
+
+    return (all_total, all_pending, all_res_pct), (p1_total, p1_pending, p1_res_pct)
 
 
 def test_live_server():
     print("=" * 70)
     print("Verifying Live Running Flask Server at http://127.0.0.1:5001")
     print("=" * 70)
+
+    (exp_total, exp_pending, exp_rate), (exp_p1_total, exp_p1_pending, exp_p1_rate) = fetch_read_only_baselines()
 
     # 1. Unauthenticated /dashboard -> 302
     try:
@@ -42,22 +93,22 @@ def test_live_server():
 
     # 3. GET /dashboard
     dash_html = opener.open("http://127.0.0.1:5001/dashboard").read().decode()
-    assert "756" in dash_html
-    assert "320" in dash_html
-    assert "57.67%" in dash_html
+    assert int(get_text_by_id(dash_html, "kpiTotal")) == exp_total
+    assert int(get_text_by_id(dash_html, "kpiPending")) == exp_pending
+    assert float(get_text_by_id(dash_html, "kpiResolutionRate").replace("%", "")) == exp_rate
     assert 'id="statusChart"' in dash_html
     assert 'id="severityChart"' in dash_html
     assert 'id="trendsChart"' in dash_html
     assert 'id="defectDensityAlert"' not in dash_html
-    print("  [PASS] Admin dashboard renders over live HTTP with all 9 KPIs and all 3 Chart.js canvases.")
+    print(f"  [PASS] Admin dashboard renders over live HTTP with all 9 KPIs (Total {exp_total}, Pending {exp_pending}, Resolution {exp_rate}%) and all 3 Chart.js canvases.")
 
     # 4. Project Filter HTTP fetch
     p1_html = opener.open("http://127.0.0.1:5001/dashboard?project_id=PRJ-001").read().decode()
     assert "PRJ-001" in p1_html
-    assert "117" in p1_html
-    assert "56" in p1_html
-    assert "52.14%" in p1_html
-    print("  [PASS] Project PRJ-001 dashboard renders over live HTTP with updated KPIs (Total 117, Pending 56, Resolution 52.14%).")
+    assert int(get_text_by_id(p1_html, "kpiTotal")) == exp_p1_total
+    assert int(get_text_by_id(p1_html, "kpiPending")) == exp_p1_pending
+    assert float(get_text_by_id(p1_html, "kpiResolutionRate").replace("%", "")) == exp_p1_rate
+    print(f"  [PASS] Project PRJ-001 dashboard renders over live HTTP with updated KPIs (Total {exp_p1_total}, Pending {exp_p1_pending}, Resolution {exp_p1_rate}%).")
 
     # 5. Project Manager Login
     pm_cj = http.cookiejar.CookieJar()
