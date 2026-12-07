@@ -48,10 +48,8 @@ def test_live_server():
     assert 'id="statusChart"' in dash_html
     assert 'id="severityChart"' in dash_html
     assert 'id="trendsChart"' in dash_html
-    assert "Defect Density:" in dash_html
-    assert "Unavailable" in dash_html
-    assert "Code-size denominator (KLOC/LOC) not present in database schema." in dash_html
-    print("  [PASS] Admin dashboard renders over live HTTP with all 9 KPIs, all 3 Chart.js canvases, and Defect Density notice.")
+    assert 'id="defectDensityAlert"' not in dash_html
+    print("  [PASS] Admin dashboard renders over live HTTP with all 9 KPIs and all 3 Chart.js canvases.")
 
     # 4. Project Filter HTTP fetch
     p1_html = opener.open("http://127.0.0.1:5001/dashboard?project_id=PRJ-001").read().decode()

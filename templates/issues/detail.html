@@ -405,7 +405,7 @@ Issues &rsaquo; <span class="text-dark fw-semibold">{{ issue.issue_id }}</span>
             <div class="timeline-dot">
               {% if h.action_type == 'CREATED' %}
                 <i class="bi bi-plus-circle-fill"></i>
-              {% elif h.action_type == 'STATUS_CHANGED' %}
+              {% elif h.action_type in ['STATUS_CHANGED', 'STATUS_CHANGE'] %}
                 <i class="bi bi-arrow-repeat text-warning"></i>
               {% elif h.action_type == 'ASSIGNED' %}
                 <i class="bi bi-person-fill text-info"></i>

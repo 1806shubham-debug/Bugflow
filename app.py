@@ -1,3 +1,4 @@
+import atexit
 import datetime
 import functools
 import hashlib
@@ -6,6 +7,7 @@ import os
 import re
 import secrets
 import sys
+import threading
 
 from dotenv import load_dotenv
 from flask import (
@@ -24,16 +26,31 @@ from flask import (
 import psycopg
 from psycopg import sql
 from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
 load_dotenv()
 
+def resolve_secret_key():
+    """Loads SECRET_KEY from environment; fails fast in production if missing."""
+    secret = os.getenv("SECRET_KEY")
+    if secret:
+        return secret
+    env_mode = (os.getenv("FLASK_ENV") or os.getenv("APP_ENV") or "").strip().lower()
+    if env_mode == "production":
+        raise RuntimeError("SECRET_KEY environment variable must be set in production.")
+    return secrets.token_hex(32)
+
+
 app = Flask(__name__)
-# ponytail: simple session secret fallback for development
-app.secret_key = os.getenv("SECRET_KEY", "bugflow-secret-session-key-dev-2026")
+app.secret_key = resolve_secret_key()
+_is_production = (os.getenv("FLASK_ENV") or os.getenv("APP_ENV") or "").strip().lower() == "production"
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = _is_production or (
+    os.getenv("SESSION_COOKIE_SECURE", "").strip().lower() == "true"
+)
 
 # File upload configuration for Milestone 2
 UPLOAD_FOLDER = os.path.join(app.instance_path, "uploads")
@@ -86,6 +103,27 @@ def log_activity(cur, issue_id, user_id, action_type, description, old_value=Non
     """, (issue_id, user_id, action_type, description, old_value, new_value))
 
 
+def delete_issue_records(cur, issue_id):
+    """Deletes dependent suggestions and the issue row, returning attachment filenames to unlink."""
+    cur.execute("SELECT stored_filename FROM attachments WHERE issue_id = %s", (issue_id,))
+    stored_files = [row["stored_filename"] for row in cur.fetchall()]
+    cur.execute("DELETE FROM resolution_suggestions WHERE issue_id = %s", (issue_id,))
+    cur.execute("DELETE FROM issues WHERE issue_id = %s", (issue_id,))
+    return stored_files
+
+
+def remove_attachment_files(stored_filenames):
+    """Removes physical attachment files from UPLOAD_FOLDER after DB commit."""
+    for fname in stored_filenames:
+        if fname:
+            file_path = os.path.join(app.config["UPLOAD_FOLDER"], fname)
+            if os.path.exists(file_path):
+                try:
+                    os.remove(file_path)
+                except OSError:
+                    pass
+
+
 def generate_sprint_id(cur, project_id):
     """Generates the next sequential sprint ID for a project (e.g. SP-01-07)."""
     proj_num = int(project_id.replace("PRJ-", ""))
@@ -104,44 +142,103 @@ def generate_sprint_id(cur, project_id):
 # Database connection helpers
 # ---------------------------------------------------------------------------
 _RESOLVED_HOSTADDR = None
+_DB_POOL = None
+_POOL_LOCK = threading.Lock()
+
+
+def _create_pool():
+    """Creates a bounded psycopg_pool.ConnectionPool, with DNS fallback if needed."""
+    global _RESOLVED_HOSTADDR
+    pool_kwargs = {"row_factory": dict_row}
+    if _RESOLVED_HOSTADDR:
+        pool_kwargs["hostaddr"] = _RESOLVED_HOSTADDR
+
+    def _build(kw):
+        return ConnectionPool(
+            conninfo=DATABASE_URL,
+            min_size=1,
+            max_size=10,
+            max_lifetime=1800,
+            max_idle=300,
+            timeout=15.0,
+            check=ConnectionPool.check_connection,
+            kwargs=kw,
+            open=True,
+        )
+
+    try:
+        pool = _build(pool_kwargs)
+        # Verify at least one connection can be checked out
+        with pool.connection():
+            pass
+        return pool
+    except psycopg.OperationalError as e:
+        if "getaddrinfo failed" in str(e):
+            import subprocess
+            import urllib.parse
+            u = urllib.parse.urlparse(DATABASE_URL)
+            res = subprocess.check_output(
+                ["powershell", "-Command", f"(Resolve-DnsName {u.hostname} -Server 8.8.8.8 -Type A).IP4Address"],
+                text=True
+            ).strip().split()
+            if res:
+                _RESOLVED_HOSTADDR = res[0]
+                pool_kwargs["hostaddr"] = _RESOLVED_HOSTADDR
+                return _build(pool_kwargs)
+        raise
+
+
+def get_db_pool():
+    """Returns the singleton bounded ConnectionPool, initializing it lazily."""
+    global _DB_POOL
+    if _DB_POOL is None:
+        with _POOL_LOCK:
+            if _DB_POOL is None:
+                if not DATABASE_URL:
+                    raise RuntimeError("DATABASE_URL is not set in environment.")
+                _DB_POOL = _create_pool()
+    return _DB_POOL
+
+
+@atexit.register
+def close_db_pool():
+    """Closes the connection pool cleanly on application shutdown."""
+    global _DB_POOL
+    if _DB_POOL is not None:
+        try:
+            _DB_POOL.close()
+        except Exception:
+            pass
+        _DB_POOL = None
 
 
 def get_db():
-    """Returns a per-request psycopg database connection."""
-    global _RESOLVED_HOSTADDR
+    """Returns a per-request psycopg database connection from the pool."""
     if "db" not in g:
-        if not DATABASE_URL:
-            raise RuntimeError("DATABASE_URL is not set in environment.")
-        try:
-            if _RESOLVED_HOSTADDR:
-                g.db = psycopg.connect(DATABASE_URL, hostaddr=_RESOLVED_HOSTADDR, row_factory=dict_row)
-            else:
-                g.db = psycopg.connect(DATABASE_URL, row_factory=dict_row)
-        except psycopg.OperationalError as e:
-            if "getaddrinfo failed" in str(e):
-                import subprocess
-                import urllib.parse
-                u = urllib.parse.urlparse(DATABASE_URL)
-                res = subprocess.check_output(
-                    ["powershell", "-Command", f"(Resolve-DnsName {u.hostname} -Server 8.8.8.8 -Type A).IP4Address"],
-                    text=True
-                ).strip().split()
-                if res:
-                    _RESOLVED_HOSTADDR = res[0]
-                    g.db = psycopg.connect(DATABASE_URL, hostaddr=_RESOLVED_HOSTADDR, row_factory=dict_row)
-                else:
-                    raise
-            else:
-                raise
+        g.db = get_db_pool().getconn()
     return g.db
 
 
 @app.teardown_appcontext
 def close_db(exception=None):
-    """Closes the per-request database connection."""
+    """Rolls back any unfinished transaction and returns the connection to the pool."""
     db = g.pop("db", None)
     if db is not None:
-        db.close()
+        try:
+            if not db.closed:
+                db.rollback()
+        except Exception:
+            pass
+        if _DB_POOL is not None:
+            try:
+                _DB_POOL.putconn(db)
+                return
+            except Exception:
+                pass
+        try:
+            db.close()
+        except Exception:
+            pass
 
 
 def get_next_id(cur, table, column, prefix, padding=3):
@@ -172,7 +269,8 @@ def csrf_protect():
 
     if request.method == "POST":
         token = request.form.get("csrf_token")
-        if not token or token != session.get("csrf_token"):
+        expected = session.get("csrf_token")
+        if not token or not expected or not secrets.compare_digest(str(token), str(expected)):
             flash("Security check failed: invalid or expired session token. Please try again.", "danger")
             return redirect(request.referrer or url_for("dashboard"))
 
@@ -274,6 +372,16 @@ def roles_required(*allowed_roles):
             return view(*args, **kwargs)
         return wrapped_view
     return decorator
+
+
+def can_user_update_issue_status(role, user_id, issue):
+    """Returns True if the user is authorized to update the given issue's status."""
+    return (
+        role == "ADMIN" or
+        (role == "PROJECT_MANAGER" and issue["project_manager_id"] == user_id) or
+        (role == "DEVELOPER" and issue["assigned_to"] == user_id) or
+        (role == "TESTER")
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1208,11 +1316,7 @@ def issue_update_status(issue_id):
 
         role = session.get("role")
         user_id = session.get("user_id")
-        can_update = (
-            role in ["ADMIN", "PROJECT_MANAGER"] or
-            (role == "DEVELOPER" and issue["assigned_to"] == user_id) or
-            (role == "TESTER")
-        )
+        can_update = can_user_update_issue_status(role, user_id, issue)
         if not can_update:
             flash("You do not have permission to change the status of this issue.", "danger")
             return redirect(url_for("issue_detail", issue_id=issue_id))
@@ -1390,10 +1494,10 @@ def issue_delete(issue_id):
             flash(f"Cannot delete issue {issue_id}: referenced by duplicates ({ref_ids}).", "warning")
             return redirect(url_for("issue_detail", issue_id=issue_id))
 
-        # Safely remove resolution suggestions first to prevent FK constraint error
-        cur.execute("DELETE FROM resolution_suggestions WHERE issue_id = %s", (issue_id,))
-        cur.execute("DELETE FROM issues WHERE issue_id = %s", (issue_id,))
+        # Safely remove resolution suggestions and issue, then unlink attachment files after commit
+        stored_files = delete_issue_records(cur, issue_id)
         conn.commit()
+    remove_attachment_files(stored_files)
 
     flash(f"Issue {issue_id} and its associated suggestions have been deleted.", "success")
     return redirect(url_for("issues_list"))
@@ -1762,12 +1866,21 @@ def sprint_assign_issue(sprint_id):
     issue_id = request.form.get("issue_id", "").strip()
     conn = get_db()
     with conn.cursor() as cur:
-        # Validate sprint
-        cur.execute("SELECT sprint_id, project_id, sprint_name FROM sprints WHERE sprint_id = %s", (sprint_id,))
+        # Validate sprint and project manager scope
+        cur.execute("""
+            SELECT s.sprint_id, s.project_id, s.sprint_name, p.project_manager_id
+            FROM sprints s
+            JOIN projects p ON s.project_id = p.project_id
+            WHERE s.sprint_id = %s
+        """, (sprint_id,))
         sprint = cur.fetchone()
         if not sprint:
             flash("Sprint not found.", "danger")
             return redirect(url_for("sprints_list"))
+
+        if session.get("role") == "PROJECT_MANAGER" and sprint["project_manager_id"] != session.get("user_id"):
+            flash("Access denied: Project Managers can only assign issues to sprints in projects they manage.", "danger")
+            return redirect(request.referrer or url_for("sprints_list"))
 
         # Validate issue
         cur.execute("SELECT issue_id, project_id, title FROM issues WHERE issue_id = %s", (issue_id,))
@@ -1802,9 +1915,22 @@ def sprint_assign_issue(sprint_id):
 def sprint_remove_issue(sprint_id, issue_id):
     conn = get_db()
     with conn.cursor() as cur:
-        cur.execute("SELECT sprint_name FROM sprints WHERE sprint_id = %s", (sprint_id,))
+        cur.execute("""
+            SELECT s.sprint_name, p.project_manager_id
+            FROM sprints s
+            JOIN projects p ON s.project_id = p.project_id
+            WHERE s.sprint_id = %s
+        """, (sprint_id,))
         sprint = cur.fetchone()
-        s_name = sprint["sprint_name"] if sprint else sprint_id
+        if not sprint:
+            flash("Sprint not found.", "danger")
+            return redirect(url_for("sprints_list"))
+
+        if session.get("role") == "PROJECT_MANAGER" and sprint["project_manager_id"] != session.get("user_id"):
+            flash("Access denied: Project Managers can only remove issues from sprints in projects they manage.", "danger")
+            return redirect(request.referrer or url_for("sprints_list"))
+
+        s_name = sprint["sprint_name"]
 
         cur.execute("UPDATE issues SET sprint_id = NULL WHERE issue_id = %s AND sprint_id = %s", (issue_id, sprint_id))
         log_activity(
@@ -2555,8 +2681,10 @@ def api_issue_delete(user, issue_id):
                 "message": f"Cannot delete issue {issue_id}: referenced by duplicates ({ref_ids})."
             }), 400
 
-        cur.execute("DELETE FROM issues WHERE issue_id = %s", (issue_id,))
+        # Safely remove resolution suggestions and issue, then unlink attachment files after commit
+        stored_files = delete_issue_records(cur, issue_id)
         conn.commit()
+    remove_attachment_files(stored_files)
 
     return jsonify({
         "success": True,
@@ -2701,12 +2829,7 @@ def api_issue_update_status(user, issue_id):
 
         role = user["role"]
         user_id = user["user_id"]
-        can_update = (
-            role == "ADMIN" or
-            (role == "PROJECT_MANAGER" and issue["project_manager_id"] == user_id) or
-            (role == "DEVELOPER" and issue["assigned_to"] == user_id) or
-            (role == "TESTER")
-        )
+        can_update = can_user_update_issue_status(role, user_id, issue)
         if not can_update:
             return jsonify({
                 "success": False,

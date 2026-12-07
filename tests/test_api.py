@@ -456,6 +456,66 @@ def test_api():
             assert post_del_res.status_code == 404
             print("  [PASS] Confirm 404 after deletion.")
 
+        # -------------------------------------------------------------
+        # 9. Regression: API Delete Issue With Resolution Suggestions
+        # -------------------------------------------------------------
+        sugg_issue_res = client.post("/api/issues", json={
+            "project_id": "PRJ-001",
+            "title": "API Delete With Suggestions Regression",
+            "description": "Verify DELETE /api/issues/<id> cleans up resolution_suggestions atomically."
+        }, headers=auth_headers)
+        assert sugg_issue_res.status_code == 201
+        sugg_issue_id = sugg_issue_res.get_json()["issue_id"]
+        sugg_id = f"SUG-TEST-{sugg_issue_id}"
+        att_filename = f"api_del_test_{sugg_issue_id}.txt"
+        att_path = os.path.join(app.config["UPLOAD_FOLDER"], att_filename)
+        try:
+            with open(att_path, "wb") as f:
+                f.write(b"api attachment cleanup test")
+            assert os.path.exists(att_path)
+
+            with app.app_context():
+                conn = get_db()
+                with conn.cursor() as cur:
+                    cur.execute("""
+                        INSERT INTO resolution_suggestions (
+                            suggestion_id, issue_id, rank, suggested_action, rationale, confidence, source, accepted
+                        ) VALUES (%s, %s, 1, 'Restart service', 'Test suggestion FK cleanup', 0.9, 'rule', FALSE)
+                    """, (sugg_id, sugg_issue_id))
+                    cur.execute("""
+                        INSERT INTO attachments (
+                            issue_id, user_id, original_filename, stored_filename, file_size, content_type
+                        ) VALUES (%s, 'USR-001', 'api_test.txt', %s, 27, 'text/plain')
+                    """, (sugg_issue_id, att_filename))
+                    conn.commit()
+
+            del_sugg_res = client.delete(f"/api/issues/{sugg_issue_id}", headers=auth_headers)
+            assert del_sugg_res.status_code == 200, f"Expected 200, got {del_sugg_res.status_code}: {del_sugg_res.get_json()}"
+            assert del_sugg_res.get_json()["success"] is True
+            assert not os.path.exists(att_path), "Physical attachment file should be deleted on API issue delete"
+
+            with app.app_context():
+                conn = get_db()
+                with conn.cursor() as cur:
+                    cur.execute("SELECT 1 FROM resolution_suggestions WHERE issue_id = %s", (sugg_issue_id,))
+                    assert cur.fetchone() is None
+                    cur.execute("SELECT 1 FROM issues WHERE issue_id = %s", (sugg_issue_id,))
+                    assert cur.fetchone() is None
+            print("  [PASS] API deletion of issue with resolution_suggestions and physical attachment succeeded atomically.")
+        finally:
+            if os.path.exists(att_path):
+                try:
+                    os.remove(att_path)
+                except OSError:
+                    pass
+            with app.app_context():
+                conn = get_db()
+                with conn.cursor() as cur:
+                    cur.execute("DELETE FROM attachments WHERE issue_id = %s", (sugg_issue_id,))
+                    cur.execute("DELETE FROM resolution_suggestions WHERE issue_id = %s", (sugg_issue_id,))
+                    cur.execute("DELETE FROM issues WHERE issue_id = %s", (sugg_issue_id,))
+                    conn.commit()
+
         print("\nALL REST API SECURITY & FUNCTIONAL TESTS PASSED CLEANLY! (100% success)")
 
     finally:

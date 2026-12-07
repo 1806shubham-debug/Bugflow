@@ -346,9 +346,9 @@ def test_dashboard():
         print("  [PASS] Empty datasets render safely with 0 counts and clean empty state messaging.")
 
         # -----------------------------------------------------------------
-        # TEST 8: Defect density unavailable state is displayed correctly
+        # TEST 8: Defect density banner removed from UI; API status preserved
         # -----------------------------------------------------------------
-        print("\n--- Test 8: Defect Density Status Banner Verification ---")
+        print("\n--- Test 8: Defect Density UI Cleanup & API Availability Verification ---")
         client.get("/logout")
         client.get("/login")
         with client.session_transaction() as sess:
@@ -361,12 +361,13 @@ def test_dashboard():
 
         admin_dash = client.get("/dashboard")
         admin_html = admin_dash.data.decode("utf-8")
-        assert 'id="defectDensityAlert"' in admin_html
-        badge_text = get_text_by_id(admin_html, "defectDensityBadge")
-        assert badge_text == "Unavailable"
-        reason_text = get_text_by_id(admin_html, "defectDensityReason")
-        assert "KLOC" in reason_text or "LOC" in reason_text or "Code-size" in reason_text
-        print(f"  [PASS] Defect density notice displays 'Unavailable' with honest reason: '{reason_text}'.")
+        assert 'id="defectDensityAlert"' not in admin_html
+        assert "Defect Density:" not in admin_html
+
+        api_ov_check = client.get("/api/analytics/overview").get_json()
+        assert api_ov_check["defect_density"]["available"] is False
+        assert "KLOC" in api_ov_check["defect_density"]["reason"] or "LOC" in api_ov_check["defect_density"]["reason"]
+        print("  [PASS] Defect density banner is removed from dashboard UI while API preserves available=False.")
 
         print("\n" + "=" * 70)
         print("ALL 8 DASHBOARD VISUALIZATIONS TEST SCENARIOS PASSED WITH 100% SUCCESS!")

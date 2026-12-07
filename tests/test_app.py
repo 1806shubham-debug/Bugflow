@@ -481,6 +481,232 @@ def test_all():
             assert m2_issue_id.encode() in board_res.data
             print("  [PASS] Module 3: 3-column sprint board rendering and grouping verified.")
 
+            # 21. Regression: Project Manager Cross-Project HTML Authorization
+            # USR-002 manages PRJ-001; does NOT manage PRJ-002.
+            pm_managed_issue = None
+            pm_unmanaged_issue = None
+            pm_unmanaged_sprint = None
+            try:
+                # Create isolated test issues & unmanaged sprint as Admin
+                client.post("/issues/create", data={
+                    "csrf_token": csrf,
+                    "project_id": "PRJ-001",
+                    "title": "__PM_MANAGED_ISSUE__",
+                    "description": "Temp issue in managed project PRJ-001",
+                    "issue_type": "Bug",
+                    "severity": "Medium",
+                    "priority": "P2",
+                }, follow_redirects=True)
+                client.post("/issues/create", data={
+                    "csrf_token": csrf,
+                    "project_id": "PRJ-002",
+                    "title": "__PM_UNMANAGED_ISSUE__",
+                    "description": "Temp issue in unmanaged project PRJ-002",
+                    "issue_type": "Bug",
+                    "severity": "Medium",
+                    "priority": "P2",
+                }, follow_redirects=True)
+                client.post("/sprints/create", data={
+                    "csrf_token": csrf,
+                    "project_id": "PRJ-002",
+                    "sprint_name": "__PM_UNMANAGED_SPRINT__",
+                    "start_date": "2026-12-01",
+                    "end_date": "2026-12-14",
+                    "status": "Planned",
+                }, follow_redirects=True)
+
+                with app.app_context():
+                    conn = get_db()
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT issue_id FROM issues WHERE title = '__PM_MANAGED_ISSUE__'")
+                        pm_managed_issue = cur.fetchone()["issue_id"]
+                        cur.execute("SELECT issue_id FROM issues WHERE title = '__PM_UNMANAGED_ISSUE__'")
+                        pm_unmanaged_issue = cur.fetchone()["issue_id"]
+                        cur.execute("SELECT sprint_id FROM sprints WHERE sprint_name = '__PM_UNMANAGED_SPRINT__'")
+                        pm_unmanaged_sprint = cur.fetchone()["sprint_id"]
+
+                # Switch session to Project Manager (USR-002)
+                with client.session_transaction() as sess:
+                    sess["user_id"] = "USR-002"
+                    sess["role"] = "PROJECT_MANAGER"
+                    sess["display_name"] = "Jordan Lee"
+
+                # A. PM updates status in managed project (PRJ-001) -> succeeds
+                ok_res = client.post(
+                    f"/issues/{pm_managed_issue}/status",
+                    data={"csrf_token": csrf, "status": "In Progress"},
+                    follow_redirects=True,
+                )
+                assert ok_res.status_code == 200
+                assert b"updated to In Progress" in ok_res.data
+
+                # B. PM attempts to update status in unmanaged project (PRJ-002) -> blocked
+                deny_status_res = client.post(
+                    f"/issues/{pm_unmanaged_issue}/status",
+                    data={"csrf_token": csrf, "status": "In Progress"},
+                    follow_redirects=True,
+                )
+                assert b"You do not have permission to change the status of this issue." in deny_status_res.data
+
+                # C. PM attempts to assign issue to sprint in unmanaged project (PRJ-002) -> blocked
+                deny_assign_res = client.post(
+                    f"/sprints/{pm_unmanaged_sprint}/assign",
+                    data={"csrf_token": csrf, "issue_id": pm_unmanaged_issue},
+                    follow_redirects=True,
+                )
+                assert b"Access denied" in deny_assign_res.data
+
+                # D. Assign via DB, then PM attempts to remove issue from unmanaged sprint -> blocked
+                with app.app_context():
+                    conn = get_db()
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT status FROM issues WHERE issue_id = %s", (pm_unmanaged_issue,))
+                        assert cur.fetchone()["status"] == "Open"
+                        cur.execute("SELECT sprint_id FROM issues WHERE issue_id = %s", (pm_unmanaged_issue,))
+                        assert cur.fetchone()["sprint_id"] is None
+                        cur.execute("UPDATE issues SET sprint_id = %s WHERE issue_id = %s", (pm_unmanaged_sprint, pm_unmanaged_issue))
+                        conn.commit()
+
+                deny_remove_res = client.post(
+                    f"/sprints/{pm_unmanaged_sprint}/remove/{pm_unmanaged_issue}",
+                    data={"csrf_token": csrf},
+                    follow_redirects=True,
+                )
+                assert b"Access denied" in deny_remove_res.data
+                with app.app_context():
+                    conn = get_db()
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT sprint_id FROM issues WHERE issue_id = %s", (pm_unmanaged_issue,))
+                        assert cur.fetchone()["sprint_id"] == pm_unmanaged_sprint
+
+                print("  [PASS] Regression: Project Manager cross-project HTML status/sprint authorization verified.")
+            finally:
+                with app.app_context():
+                    conn = get_db()
+                    with conn.cursor() as cur:
+                        for iid in (pm_managed_issue, pm_unmanaged_issue):
+                            if iid:
+                                cur.execute("DELETE FROM activity_history WHERE issue_id = %s", (iid,))
+                                cur.execute("DELETE FROM issues WHERE issue_id = %s", (iid,))
+                        if pm_unmanaged_sprint:
+                            cur.execute("DELETE FROM sprints WHERE sprint_id = %s", (pm_unmanaged_sprint,))
+                        conn.commit()
+
+            # 22. Regression: HTML & API Status Activity History Display + Physical Attachment Cleanup
+            with client.session_transaction() as sess:
+                sess["user_id"] = "USR-001"
+                sess["role"] = "ADMIN"
+                sess["display_name"] = "Alex Morgan"
+
+            del_check_issue = None
+            del_check_file = None
+            try:
+                client.post("/issues/create", data={
+                    "csrf_token": csrf,
+                    "project_id": "PRJ-001",
+                    "title": "__HTML_DELETE_ATT_AND_HISTORY__",
+                    "description": "Verify HTML/API status history rendering and physical attachment cleanup.",
+                    "issue_type": "Bug",
+                    "severity": "Low",
+                    "priority": "P3",
+                }, follow_redirects=True)
+
+                with app.app_context():
+                    conn = get_db()
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT issue_id FROM issues WHERE title = '__HTML_DELETE_ATT_AND_HISTORY__'")
+                        del_check_issue = cur.fetchone()["issue_id"]
+
+                # Upload attachment
+                client.post(f"/issues/{del_check_issue}/attachments", data={
+                    "csrf_token": csrf,
+                    "file": (io.BytesIO(b"cleanup check"), "cleanup_check.txt")
+                }, content_type="multipart/form-data", follow_redirects=True)
+
+                with app.app_context():
+                    conn = get_db()
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT stored_filename FROM attachments WHERE issue_id = %s", (del_check_issue,))
+                        del_check_file = os.path.join(app.config["UPLOAD_FOLDER"], cur.fetchone()["stored_filename"])
+                assert os.path.exists(del_check_file)
+
+                # Update status via HTML (Open -> In Progress) and via API (In Progress -> Testing)
+                client.post(f"/issues/{del_check_issue}/status", data={
+                    "csrf_token": csrf,
+                    "status": "In Progress"
+                }, follow_redirects=True)
+                api_st_res = client.patch(
+                    f"/api/issues/{del_check_issue}/status",
+                    json={"status": "Testing"},
+                    headers={"X-Test-User-ID": "USR-001"},
+                )
+                assert api_st_res.status_code == 200
+
+                detail_res = client.get(f"/issues/{del_check_issue}")
+                assert detail_res.status_code == 200
+                detail_html = detail_res.data.decode("utf-8")
+                assert "Status changed from Open to In Progress" in detail_html
+                assert "Status changed from In Progress to Testing" in detail_html
+                assert detail_html.count("bi-arrow-repeat text-warning") >= 2
+
+                # Delete via HTML and confirm physical attachment file is removed
+                html_del_res = client.post(f"/issues/{del_check_issue}/delete", data={"csrf_token": csrf}, follow_redirects=True)
+                assert html_del_res.status_code == 200
+                assert not os.path.exists(del_check_file), "Physical attachment file should be deleted on HTML issue delete"
+                del_check_issue = None
+                print("  [PASS] Regression: HTML/API status activity history and physical attachment deletion verified.")
+
+                # 23. Security: Production SECRET_KEY, Cookie Config, and HTML CSRF Rejection
+                from app import resolve_secret_key
+                orig_secret = os.environ.pop("SECRET_KEY", None)
+                orig_flask_env = os.environ.pop("FLASK_ENV", None)
+                try:
+                    os.environ["FLASK_ENV"] = "production"
+                    try:
+                        resolve_secret_key()
+                        assert False, "Expected RuntimeError when SECRET_KEY is missing in production"
+                    except RuntimeError:
+                        pass
+                    os.environ["FLASK_ENV"] = "development"
+                    dev_secret = resolve_secret_key()
+                    assert dev_secret and dev_secret != "bugflow-secret-session-key-dev-2026"
+                finally:
+                    if orig_secret is not None:
+                        os.environ["SECRET_KEY"] = orig_secret
+                    else:
+                        os.environ.pop("SECRET_KEY", None)
+                    if orig_flask_env is not None:
+                        os.environ["FLASK_ENV"] = orig_flask_env
+                    else:
+                        os.environ.pop("FLASK_ENV", None)
+
+                assert app.config["SESSION_COOKIE_HTTPONLY"] is True
+                assert app.config["SESSION_COOKIE_SAMESITE"] == "Lax"
+                assert isinstance(app.config["SESSION_COOKIE_SECURE"], bool)
+
+                bad_csrf_res = client.post("/issues/create", data={
+                    "csrf_token": "forged-invalid-csrf-token",
+                    "project_id": "PRJ-001",
+                    "title": "Should Fail CSRF",
+                    "description": "CSRF rejection check"
+                }, follow_redirects=True)
+                assert b"Security check failed" in bad_csrf_res.data
+                print("  [PASS] Security: Production SECRET_KEY guard, cookie flags, and HTML CSRF rejection verified.")
+            finally:
+                if del_check_file and os.path.exists(del_check_file):
+                    try:
+                        os.remove(del_check_file)
+                    except OSError:
+                        pass
+                if del_check_issue:
+                    with app.app_context():
+                        conn = get_db()
+                        with conn.cursor() as cur:
+                            cur.execute("DELETE FROM attachments WHERE issue_id = %s", (del_check_issue,))
+                            cur.execute("DELETE FROM activity_history WHERE issue_id = %s", (del_check_issue,))
+                            cur.execute("DELETE FROM issues WHERE issue_id = %s", (del_check_issue,))
+                            conn.commit()
+
         finally:
             # Clean up test-created data
             if m2_issue_id or m2_sprint_id or uploaded_file_path:
