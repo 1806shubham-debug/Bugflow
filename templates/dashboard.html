@@ -552,7 +552,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const queryParam = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
 
     try {
-      // Fetch fresh analytics from backend Module 3 endpoints
+      // Fetch analytics from backend endpoints
       const [ovRes, trRes, modRes] = await Promise.all([
         fetch(`/api/analytics/overview${queryParam}`),
         fetch(`/api/analytics/trends${queryParam}`),

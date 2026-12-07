@@ -52,7 +52,7 @@ app.config["SESSION_COOKIE_SECURE"] = _is_production or (
     os.getenv("SESSION_COOKIE_SECURE", "").strip().lower() == "true"
 )
 
-# File upload configuration for Milestone 2
+# File upload configuration
 UPLOAD_FOLDER = os.path.join(app.instance_path, "uploads")
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "pdf", "txt"}
@@ -62,7 +62,7 @@ app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_SIZE
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 
-# Milestone 2: Issue Classifications & Categories
+# Issue classifications and categories
 NEW_ISSUE_TYPES = ["Bug", "Feature Request", "Enhancement", "Technical Debt"]
 ALL_ISSUE_TYPES = ["Bug", "Feature Request", "Enhancement", "Technical Debt", "Support Ticket"]
 SEVERITIES = ["Critical", "High", "Medium", "Low"]
@@ -78,7 +78,7 @@ PRIORITY_MEANINGS = {
     "P0": "P0 — Blocker (Legacy)",
 }
 
-# Module 4: Sequential 5-stage lifecycle transitions
+# Sequential 5-stage lifecycle transitions
 WORKFLOW_SEQUENCE = ["Open", "In Progress", "Testing", "Resolved", "Closed"]
 WORKFLOW_TRANSITIONS = {
     "Open": ["In Progress"],
@@ -511,8 +511,7 @@ def logout():
 
 
 # ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
-# Dashboard Route (Role Scoped & Milestone 3 Analytics Visualizations)
+# Dashboard Route
 # ---------------------------------------------------------------------------
 @app.route("/dashboard")
 @login_required
@@ -734,7 +733,7 @@ def dashboard():
         else:
             project_stats = []
 
-        # 6. Recent 6 issues (preserving Milestone 1 functionality)
+        # 6. Recent 6 issues
         cur.execute(f"""
             SELECT i.issue_id, i.title, i.issue_type, i.priority, i.status, i.created_date
             FROM issues i
@@ -1110,7 +1109,7 @@ def issue_detail(issue_id):
         """, (issue_id,))
         activity_history = cur.fetchall()
 
-        # Fetch linked GitHub commits for this issue (Milestone 3 Module 2)
+        # Fetch linked GitHub commits for this issue
         cur.execute("""
             SELECT commit_id, commit_sha, issue_id, commit_message, commit_author,
                    repository_name, repository_url, committed_at, created_at
@@ -1349,7 +1348,7 @@ def issue_update_status(issue_id):
 
 
 # ---------------------------------------------------------------------------
-# Module 2: Collaboration & Comments Routes
+# Collaboration & Comments Routes
 # ---------------------------------------------------------------------------
 @app.route("/issues/<issue_id>/comments", methods=["POST"])
 @login_required
@@ -1706,7 +1705,7 @@ def user_set_password(user_id):
 
 
 # ---------------------------------------------------------------------------
-# Module 3: Sprint Planning & Backlog Management Routes
+# Sprint Planning & Backlog Management Routes
 # ---------------------------------------------------------------------------
 @app.route("/sprints")
 @login_required
@@ -1822,7 +1821,7 @@ def sprint_board(sprint_id):
         """, (sprint_id,))
         sprint_issues = cur.fetchall()
 
-        # Three-column grouping per Milestone 2 PPT
+        # Group sprint issues into 3 board columns
         todo_issues = [i for i in sprint_issues if i["status"] == "Open"]
         in_progress_issues = [i for i in sprint_issues if i["status"] in ["In Progress", "Testing"]]
         done_issues = [i for i in sprint_issues if i["status"] in ["Resolved", "Closed"]]
@@ -2100,7 +2099,7 @@ def database_status():
 
 
 # ---------------------------------------------------------------------------
-# Milestone 3: Module 1 — REST API Helpers & Endpoints
+# REST API Helpers & Endpoints
 # ---------------------------------------------------------------------------
 def serialize_issue(row):
     """Serializes a database issue record for JSON responses."""
@@ -2785,7 +2784,7 @@ def api_issue_assign(user, issue_id):
 @app.route("/api/issues/<issue_id>/status", methods=["PATCH"])
 @api_login_required
 def api_issue_update_status(user, issue_id):
-    """Update issue lifecycle status enforcing Milestone 2 sequential transitions."""
+    """Update issue lifecycle status enforcing sequential transitions."""
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or "status" not in data:
         return jsonify({
@@ -2935,7 +2934,7 @@ def api_project_issues(user, project_id):
 
 
 # ---------------------------------------------------------------------------
-# Milestone 3: Module 2 — GitHub Webhook Integration
+# GitHub Webhook Integration
 # ---------------------------------------------------------------------------
 @app.route("/webhooks/github", methods=["POST"])
 def github_webhook():
@@ -3068,7 +3067,7 @@ def github_webhook():
 
 
 # ===========================================================================
-# Milestone 3 - Module 3: Project Analytics Engine
+# Project Analytics Engine
 # ===========================================================================
 
 def _resolve_analytics_scope(cur, user, project_id):

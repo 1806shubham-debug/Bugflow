@@ -42,7 +42,7 @@ Issues &rsaquo; <span class="text-dark fw-semibold">{{ issue.issue_id }}</span>
     <!-- Issue Subtitle / Summary Line -->
     <p class="text-secondary mb-3 small">{{ issue.description|truncate(160) }}</p>
 
-    <!-- Key Attributes Grid (Matching Milestone 2 Day 2 Screenshot) -->
+    <!-- Key Attributes Grid -->
     <div class="row g-3 p-3 bg-light bg-opacity-75 rounded border text-secondary small">
       <div class="col-6 col-md-3">
         <span class="text-muted d-block small mb-1">Issue Type</span>
@@ -170,7 +170,7 @@ Issues &rsaquo; <span class="text-dark fw-semibold">{{ issue.issue_id }}</span>
       </div>
       {% endif %}
 
-      <!-- Module 2: Collaboration & Comments Section -->
+      <!-- Collaboration & Comments Section -->
       <div class="card-custom p-4" id="comments">
         <div class="d-flex align-items-center justify-content-between mb-4 pb-2 border-bottom">
           <h2 class="h6 fw-bold text-dark mb-0 d-flex align-items-center gap-2">
@@ -225,7 +225,7 @@ Issues &rsaquo; <span class="text-dark fw-semibold">{{ issue.issue_id }}</span>
         </form>
       </div>
 
-      <!-- GitHub Commits Card (Milestone 3 Module 2) -->
+      <!-- GitHub Commits Card -->
       <div class="card-custom p-4" id="commits">
         <div class="d-flex align-items-center justify-content-between mb-3 pb-2 border-bottom">
           <h2 class="h6 fw-bold text-dark mb-0 d-flex align-items-center gap-2">
@@ -273,7 +273,7 @@ Issues &rsaquo; <span class="text-dark fw-semibold">{{ issue.issue_id }}</span>
 
     <!-- Right Column: Attachments, Activity History, and 5-Stage Status Workflow -->
     <div class="col-12 col-lg-5 d-flex flex-column gap-4">
-      <!-- 1. Attachments Card (Module 2) -->
+      <!-- Attachments Card -->
       <div class="card-custom p-4" id="attachments">
         <div class="d-flex align-items-center justify-content-between mb-3 pb-2 border-bottom">
           <h2 class="h6 fw-bold text-dark mb-0 d-flex align-items-center gap-2">
@@ -330,14 +330,14 @@ Issues &rsaquo; <span class="text-dark fw-semibold">{{ issue.issue_id }}</span>
         </div>
       </div>
 
-      <!-- 2. Status Workflow & Validated Transitions (Module 4) -->
+      <!-- Status Workflow & Validated Transitions -->
       <div class="card-custom p-4">
         <h2 class="h6 fw-bold text-dark mb-3 d-flex align-items-center gap-2">
           <i class="bi bi-diagram-3 text-primary"></i>
           <span>Status Workflow</span>
         </h2>
 
-        <!-- Five-stage workflow stepper matching Milestone 2 PPT -->
+        <!-- Five-stage workflow stepper -->
         {% set curr_idx = workflow_sequence.index(issue.status) if issue.status in workflow_sequence else 0 %}
         <div class="workflow-stepper mb-4">
           {% for step in workflow_sequence %}
@@ -392,7 +392,7 @@ Issues &rsaquo; <span class="text-dark fw-semibold">{{ issue.issue_id }}</span>
         {% endif %}
       </div>
 
-      <!-- 3. Activity History Card (Module 2 & 4) -->
+      <!-- Activity History Card -->
       <div class="card-custom p-4">
         <h2 class="h6 fw-bold text-dark mb-3 d-flex align-items-center gap-2">
           <i class="bi bi-clock-history text-primary"></i>
